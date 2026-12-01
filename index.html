@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#e8452c">
+<title>한국어로 듣기</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#14110f;--card:#211c19;--line:#3a322d;--ink:#f4eee9;--sub:#b3a89f;--acc:#e8452c;--ok:#6cc48a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Noto Sans KR",sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 80px}
+h1{font-size:24px;margin:4px 0 2px}
+.lead{color:var(--sub);margin:0 0 18px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+label{display:block;font-size:13px;color:var(--sub);margin:10px 0 4px}
+input,select,textarea{width:100%;font:16px/1.4 inherit;color:var(--ink);background:#15120f;border:1px solid var(--line);border-radius:10px;padding:11px 12px}
+textarea{min-height:160px;resize:vertical}
+button{font:600 16px inherit;min-height:46px;border-radius:10px;border:0;padding:0 16px;background:var(--acc);color:#fff;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}
+button:disabled{opacity:.45}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>*{flex:1 1 auto}
+.seg{display:flex;gap:6px}.seg button{flex:1;background:#15120f;border:1px solid var(--line);color:var(--sub);font-weight:500}
+.seg button.on{border-color:var(--acc);color:var(--ink);background:#2c1c17}
+#status{font-size:14px;color:var(--sub);white-space:pre-wrap;margin-top:10px}
+.bar{height:6px;background:#15120f;border-radius:6px;overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+audio{width:100%;margin-top:10px}
+.item{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.item:first-child{border-top:0}
+.item .t{flex:1;font-size:15px}.item .t small{display:block;color:var(--sub);font-size:12px}
+.item button{min-height:40px;padding:0 12px;font-size:14px}
+details summary{cursor:pointer;color:var(--sub);font-size:14px}
+.hint{font-size:13px;color:var(--sub);margin:6px 0 0}
+.err{color:#ff8a73}
+a{color:#ffb39f}
+</style>
+</head>
+<body>
+<main>
+  <h1>유튜브 한국어로 듣기</h1>
+  <p class="lead">유튜브 앱에서 <b>공유 → 한국어로 듣기</b>를 누르거나 링크를 붙여넣으세요.</p>
+
+  <section class="card" id="setup" hidden>
+    <b>처음 한 번만: Gemini API 키 입력</b>
+    <p class="hint">키는 이 폰 브라우저에만 저장되고, Google 서버로만 전송돼요.</p>
+    <label for="key">API 키</label>
+    <input id="key" type="password" autocomplete="off" placeholder="AIza로 시작">
+    <div class="row" style="margin-top:10px"><button id="saveKey">저장하고 연결 확인</button></div>
+    <p class="hint" id="keyMsg"></p>
+  </section>
+
+  <section class="card">
+    <label for="url">유튜브 링크</label>
+    <input id="url" inputmode="url" placeholder="https://youtu.be/...">
+    <label>방식</label>
+    <div class="seg" id="mode">
+      <button data-v="full" class="on">전체 번역</button>
+      <button data-v="summary">핵심 요약</button>
+    </div>
+    <label>목소리</label>
+    <div class="seg" id="engine">
+      <button data-v="gemini" class="on">AI 음성 (자연스러움)</button>
+      <button data-v="device">폰 기본 음성 (빠름)</button>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="go">한국어 음성 만들기</button>
+      <button id="stop" class="ghost" hidden>중단</button>
+    </div>
+    <div class="bar"><i id="prog"></i></div>
+    <div id="status"></div>
+  </section>
+
+  <section class="card" id="playerCard" hidden>
+    <b id="nowTitle">재생</b>
+    <audio id="player" controls preload="auto"></audio>
+    <div class="row" style="margin-top:8px">
+      <select id="rate"><option value="1">1.0배속</option><option value="1.15">1.15배속</option><option value="1.3" selected>1.3배속</option><option value="1.5">1.5배속</option></select>
+      <button id="dl" class="ghost">파일로 저장</button>
+    </div>
+    <details style="margin-top:10px"><summary>원고 보기</summary><textarea id="script" readonly></textarea></details>
+  </section>
+
+  <section class="card">
+    <b>보관함</b>
+    <p class="hint">만든 음성은 이 폰에 저장돼서 지하철처럼 인터넷이 약한 곳에서도 들을 수 있어요.</p>
+    <div id="lib"></div>
+  </section>
+
+  <details class="card">
+    <summary>설정</summary>
+    <label for="voice">AI 목소리</label>
+    <select id="voice"><option>Kore</option><option>Charon</option><option>Aoede</option><option>Puck</option><option>Leda</option><option>Orus</option></select>
+    <label for="mText">원고용 모델 (비우면 자동)</label>
+    <input id="mText" placeholder="자동 선택">
+    <label for="mTts">음성용 모델 (비우면 자동)</label>
+    <input id="mTts" placeholder="자동 선택">
+    <label><input type="checkbox" id="auto" style="width:auto"> 공유로 열면 바로 시작</label>
+    <div class="row" style="margin-top:10px"><button class="ghost" id="saveSet">설정 저장</button><button class="ghost" id="resetKey">API 키 다시 입력</button></div>
+  </details>
+</main>
+
+<script src="core.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+const ls = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+             set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+let abort = null, queue = [], qi = 0, currentWav = null, currentTitle = '';
+
+// ---------- 설정 ----------
+const segVal = id => $(id).querySelector('.on').dataset.v;
+for (const id of ['mode', 'engine']) {
+  const saved = ls.get(id);
+  $(id).querySelectorAll('button').forEach(b => {
+    if (saved) b.classList.toggle('on', b.dataset.v === saved);
+    b.onclick = () => { $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); ls.set(id, b.dataset.v); };
+  });
+}
+$('voice').value = ls.get('voice', 'Kore');
+$('mText').value = ls.get('mText', '');
+$('mTts').value = ls.get('mTts', '');
+$('auto').checked = ls.get('auto', '1') === '1';
+$('rate').value = ls.get('rate', '1.3');
+$('saveSet').onclick = () => {
+  ls.set('voice', $('voice').value); ls.set('mText', $('mText').value.trim());
+  ls.set('mTts', $('mTts').value.trim()); ls.set('auto', $('auto').checked ? '1' : '0');
+  ls.set('models', ''); say('설정을 저장했어요.');
+};
+$('resetKey').onclick = () => { $('setup').hidden = false; $('key').focus(); };
+$('rate').onchange = () => { $('player').playbackRate = +$('rate').value; ls.set('rate', $('rate').value); };
+
+const say = (msg, isErr) => { $('status').textContent = msg; $('status').className = isErr ? 'err' : ''; };
+const prog = p => $('prog').style.width = Math.round(p * 100) + '%';
+
+// ---------- API ----------
+async function call(path, body, signal) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const r = await fetch(API + path, {
+      method: body ? 'POST' : 'GET', signal,
+      headers: { 'x-goog-api-key': ls.get('key', ''), 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if (r.ok) return r.json();
+    const j = await r.json().catch(() => ({}));
+    const msg = j.error?.message || r.statusText;
+    if ((r.status === 429 || r.status >= 500) && attempt < 4) {
+      const d = JSON.stringify(j).match(/"retryDelay":"(\d+)/);
+      const wait = d ? +d[1] + 1 : 8 * (attempt + 1);
+      say(`사용량 제한으로 ${wait}초 기다렸다 다시 시도해요…`);
+      await new Promise(res => setTimeout(res, wait * 1000));
+      continue;
+    }
+    const e = new Error(msg); e.status = r.status; throw e;
+  }
+}
+
+async function models() {
+  let cached = null;
+  try { cached = JSON.parse(ls.get('models', 'null')); } catch {}
+  if (!cached) {
+    const all = [];
+    let page = '';
+    do {
+      const j = await call('/models?pageSize=200' + (page ? '&pageToken=' + page : ''));
+      all.push(...(j.models || [])); page = j.nextPageToken;
+    } while (page);
+    cached = Core.pickModels(all);
+    ls.set('models', JSON.stringify(cached));
+  }
+  return { text: ls.get('mText', '') || cached.text, tts: ls.get('mTts', '') || cached.tts };
+}
+
+function prompt(mode) {
+  return `이 유튜브 영상을 출근길에 화면 없이 귀로만 듣는 한국어 사용자를 위해 낭독 원고로 만들어 줘.
+- 영상의 음성(외국어면 한국어로 번역)과 화면에 나오는 자막·글자를 모두 참고해.
+- ${mode === 'full'
+    ? '내용을 빠짐없이 순서대로 옮겨. 요약하거나 생략하지 마.'
+    : '핵심 주장과 근거 위주로 원래 분량의 3분의 1 정도로 정리해.'}
+- 자연스러운 한국어 구어체(~입니다/~요)로, 소리 내어 읽기 좋게 써.
+- 화자가 여럿이면 문장 안에서 누가 말하는지 자연스럽게 밝혀 줘.
+- 첫 줄에는 영상 제목만 한국어로 써. 그 다음 줄부터 본문.
+- 타임스탬프, 마크다운 기호, 괄호 속 설명 없이 읽을 문장만 출력해.`;
+}
+
+async function makeScript(url, mode, signal) {
+  const { text } = await models();
+  const j = await call(`/models/${text}:generateContent`, {
+    contents: [{ parts: [{ fileData: { fileUri: url } }, { text: prompt(mode) }] }],
+    generationConfig: { temperature: 0.3, maxOutputTokens: 32768 }
+  }, signal);
+  const out = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+  if (!out) throw new Error('원고가 비어 있어요. 비공개·연령제한 영상이거나 처리할 수 없는 영상일 수 있어요.');
+  return out;
+}
+
+async function tts(text, signal) {
+  const { tts } = await models();
+  const j = await call(`/models/${tts}:generateContent`, {
+    contents: [{ parts: [{ text: '차분하고 또렷한 라디오 진행자 톤으로 읽어 줘: ' + text }] }],
+    generationConfig: { responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ls.get('voice', 'Kore') } } } }
+  }, signal);
+  const part = (j.candidates?.[0]?.content?.parts || []).find(p => p.inlineData);
+  if (!part) throw new Error('음성이 생성되지 않았어요.');
+  return Core.toPcm(Core.b64ToBytes(part.inlineData.data), part.inlineData.mimeType);
+}
+
+// ---------- 재생 ----------
+const player = $('player');
+function playQueue(startIdx = 0) { qi = startIdx; if (queue[qi]) { player.src = queue[qi]; player.playbackRate = +$('rate').value; player.play().catch(() => {}); } }
+player.onended = () => { if (queue.length > qi + 1) playQueue(qi + 1); };
+player.onplay = () => { player.playbackRate = +$('rate').value; };
+function media(title) {
+  if (!('mediaSession' in navigator)) return;
+  navigator.mediaSession.metadata = new MediaMetadata({ title, artist: '한국어로 듣기', artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  navigator.mediaSession.setActionHandler('seekbackward', () => player.currentTime = Math.max(0, player.currentTime - 15));
+  navigator.mediaSession.setActionHandler('seekforward', () => player.currentTime += 15);
+}
+function showPlayer(title, script) {
+  currentTitle = title; $('playerCard').hidden = false; $('nowTitle').textContent = title;
+  $('script').value = script; media(title);
+}
+$('dl').onclick = () => {
+  if (!currentWav) return say('음성이 다 만들어지면 저장할 수 있어요.');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(currentWav); a.download = (currentTitle || 'audio').replace(/[\\/:*?"<>|]/g, '').slice(0, 60) + '.wav';
+  a.click();
+};
+
+function speakDevice(script, title) {
+  speechSynthesis.cancel();
+  const parts = Core.splitScript(script, 200);
+  const voice = speechSynthesis.getVoices().find(v => v.lang.startsWith('ko'));
+  parts.forEach(p => { const u = new SpeechSynthesisUtterance(p); u.lang = 'ko-KR'; if (voice) u.voice = voice; u.rate = +$('rate').value; speechSynthesis.speak(u); });
+  say('폰 기본 음성으로 읽는 중이에요. 화면이 꺼지면 멈출 수 있어요. 끊김 없이 들으려면 AI 음성을 쓰세요.');
+}
+
+// ---------- 보관함 (IndexedDB) ----------
+const db = new Promise((res, rej) => {
+  const r = indexedDB.open('ko-listen', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('items', { keyPath: 'id' });
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+async function store(mode, fn) { const d = await db; return new Promise((res, rej) => { const tx = d.transaction('items', mode); const q = fn(tx.objectStore('items')); tx.oncomplete = () => res(q?.result); tx.onerror = () => rej(tx.error); }); }
+async function renderLib() {
+  const items = (await store('readonly', s => s.getAll()).catch(() => [])) || [];
+  items.sort((a, b) => b.id - a.id);
+  $('lib').innerHTML = items.length ? '' : '<p class="hint">아직 없어요.</p>';
+  for (const it of items) {
+    const row = document.createElement('div'); row.className = 'item';
+    const t = document.createElement('div'); t.className = 't'; t.textContent = it.title;
+    const sm = document.createElement('small'); sm.textContent = new Date(it.id).toLocaleString('ko-KR') + ' · ' + Math.max(1, Math.round(it.secs / 60)) + "분"; t.append(sm);
+    const play = document.createElement('button'); play.textContent = '재생';
+    play.onclick = () => { queue = [URL.createObjectURL(it.wav)]; currentWav = it.wav; showPlayer(it.title, it.script); playQueue(0); scrollTo({ top: 0, behavior: 'smooth' }); };
+    const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '삭제';
+    del.onclick = async () => { await store('readwrite', s => s.delete(it.id)); renderLib(); };
+    row.append(t, play, del); $('lib').append(row);
+  }
+}
+
+// ---------- 실행 ----------
+async function run() {
+  const url = Core.extractYouTubeUrl($('url').value);
+  if (!url) return say('유튜브 링크를 찾지 못했어요.', true);
+  if (!ls.get('key', '')) { $('setup').hidden = false; return say('먼저 API 키를 입력해 주세요.', true); }
+  abort = new AbortController(); const { signal } = abort;
+  $('go').disabled = true; $('stop').hidden = false; prog(0.03);
+  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  try {
+    say('영상을 보고 한국어 원고를 쓰는 중이에요… (20분 영상 기준 1~3분)');
+    const tick = setInterval(() => { const w = parseFloat($('prog').style.width) || 0; if (w < 30) prog((w + 1) / 100); }, 2000);
+    let script; try { script = await makeScript(url, segVal('mode'), signal); } finally { clearInterval(tick); }
+    const lines = script.split('\n'); const title = lines[0].replace(/^#+\s*/, '').trim().slice(0, 80) || '제목 없음';
+    showPlayer(title, script); prog(0.32);
+
+    if (segVal('engine') === 'device') { speakDevice(script, title); prog(1); return; }
+
+    const chunks = Core.splitScript(script, 1200);
+    queue = []; currentWav = null; const pcms = []; let rate = 24000;
+    for (let i = 0; i < chunks.length; i++) {
+      say(`음성 만드는 중 ${i + 1}/${chunks.length} — 첫 부분이 나오면 바로 재생돼요.`);
+      const r = await tts(chunks[i], signal); rate = r.rate; pcms.push(r.pcm);
+      queue.push(URL.createObjectURL(new Blob([Core.pcmToWav([r.pcm], rate)], { type: 'audio/wav' })));
+      if (i === 0) playQueue(0);
+      prog(0.32 + 0.66 * (i + 1) / chunks.length);
+    }
+    currentWav = new Blob([Core.pcmToWav(pcms, rate)], { type: 'audio/wav' });
+    const secs = pcms.reduce((a, p) => a + p.length, 0) / 2 / rate;
+    await store('readwrite', s => s.put({ id: Date.now(), title, url, script, wav: currentWav, secs }));
+    renderLib(); prog(1);
+    say(`완성! 약 ${Math.max(1, Math.round(secs / 60))}분 분량이에요. 보관함에 저장했어요.`);
+  } catch (e) {
+    if (e.name === 'AbortError') say('중단했어요.');
+    else if (e.status === 400 && /API key/i.test(e.message)) { $('setup').hidden = false; say('API 키가 올바르지 않아요. 다시 입력해 주세요.', true); }
+    else say('문제가 생겼어요: ' + e.message, true);
+  } finally {
+    $('go').disabled = false; $('stop').hidden = true; abort = null; try { lock?.release(); } catch {}
+  }
+}
+$('go').onclick = run;
+$('stop').onclick = () => { abort?.abort(); speechSynthesis.cancel(); };
+
+$('saveKey').onclick = async () => {
+  const k = $('key').value.trim(); if (!k) return;
+  ls.set('key', k); ls.set('models', ''); $('keyMsg').textContent = '확인 중…';
+  try { const m = await models(); $('keyMsg').textContent = `연결됐어요 (원고: ${m.text}, 음성: ${m.tts})`; setTimeout(() => $('setup').hidden = true, 1500); }
+  catch (e) { $('keyMsg').textContent = '연결 실패: ' + e.message; }
+};
+
+// 공유로 들어온 링크
+const q = new URLSearchParams(location.search);
+const shared = Core.extractYouTubeUrl(q.get('url'), q.get('text'), q.get('title'));
+if (!ls.get('key', '')) $('setup').hidden = false;
+if (shared) {
+  $('url').value = shared; history.replaceState(null, '', location.pathname);
+  if (ls.get('key', '') && ls.get('auto', '1') === '1') run();
+}
+renderLib();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
