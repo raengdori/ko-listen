@@ -247,6 +247,17 @@ const db = new Promise((res, rej) => {
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 async function store(mode, fn) { const d = await db; return new Promise((res, rej) => { const tx = d.transaction('items', mode); const q = fn(tx.objectStore('items')); tx.oncomplete = () => res(q?.result); tx.onerror = () => rej(tx.error); }); }
+const put = it => store('readwrite', s => s.put(it));
+const get = id => store('readonly', s => s.get(id));
+function itemWav(it) {   // 완성본이면 저장된 wav, 아니면 지금까지 만든 조각으로 wav
+  return it.wav || new Blob([Core.pcmToWav(it.pcms || [], it.rate || 24000)], { type: 'audio/wav' });
+}
+function playItem(it) {
+  currentWav = it.done ? it.wav : null;
+  queue = it.done ? [URL.createObjectURL(it.wav)] : (it.pcms || []).map(p => URL.createObjectURL(new Blob([Core.pcmToWav([p], it.rate || 24000)], { type: 'audio/wav' })));
+  showPlayer(it.title, it.script); if (queue.length) playQueue(0); else say('아직 만들어진 음성이 없어요. "이어서 만들기"를 눌러 주세요.');
+  scrollTo({ top: 0, behavior: 'smooth' });
+}
 async function renderLib() {
   const items = (await store('readonly', s => s.getAll()).catch(() => [])) || [];
   items.sort((a, b) => b.id - a.id);
@@ -254,53 +265,82 @@ async function renderLib() {
   for (const it of items) {
     const row = document.createElement('div'); row.className = 'item';
     const t = document.createElement('div'); t.className = 't'; t.textContent = it.title;
-    const sm = document.createElement('small'); sm.textContent = new Date(it.id).toLocaleString('ko-KR') + ' · ' + Math.max(1, Math.round(it.secs / 60)) + "분"; t.append(sm);
-    const play = document.createElement('button'); play.textContent = '재생';
-    play.onclick = () => { queue = [URL.createObjectURL(it.wav)]; currentWav = it.wav; showPlayer(it.title, it.script); playQueue(0); scrollTo({ top: 0, behavior: 'smooth' }); };
+    const sm = document.createElement('small');
+    const made = (it.pcms || []).length, total = it.total || 0;
+    const mins = Math.max(1, Math.round((it.secs || 0) / 60));
+    sm.textContent = new Date(it.id).toLocaleString('ko-KR') + ' · ' +
+      (it.done ? mins + '분' : total ? `만드는 중 ${made}/${total}` : '원고만 저장됨');
+    t.append(sm);
+    const btns = [];
+    if (it.done || made) { const b = document.createElement('button'); b.textContent = '재생'; b.onclick = () => playItem(it); btns.push(b); }
+    if (!it.done) { const b = document.createElement('button'); b.textContent = '이어서 만들기'; b.className = made ? 'ghost' : ''; b.onclick = () => resume(it.id); btns.push(b); }
     const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '삭제';
     del.onclick = async () => { await store('readwrite', s => s.delete(it.id)); renderLib(); };
-    row.append(t, play, del); $('lib').append(row);
+    row.append(t, ...btns, del); $('lib').append(row);
   }
 }
 
 // ---------- 실행 ----------
+async function begin() {
+  if (!ls.get('key', '')) { $('setup').hidden = false; say('먼저 API 키를 입력해 주세요.', true); return false; }
+  if (abort) { say('이미 만드는 중이에요.'); return false; }
+  abort = new AbortController();
+  $('go').disabled = true; $('stop').hidden = false;
+  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  return lock;
+}
+function finish(lock) { $('go').disabled = false; $('stop').hidden = true; abort = null; try { lock?.release(); } catch {} renderLib(); }
+function fail(e) {
+  if (e.name === 'AbortError') say('중단했어요. 보관함에서 "이어서 만들기"로 계속할 수 있어요.');
+  else if (e.status === 400 && /API key/i.test(e.message)) { $('setup').hidden = false; say('API 키가 올바르지 않아요. 다시 입력해 주세요.', true); }
+  else say('문제가 생겼어요: ' + e.message + '\n지금까지 만든 부분은 보관함에 저장돼 있어요.', true);
+}
+
+// 원고 → 음성 (조각마다 저장, 중단돼도 이어서 가능)
+async function synth(it, signal) {
+  const chunks = Core.splitScript(it.script, 1200);
+  it.total = chunks.length; it.pcms = it.pcms || [];
+  await put(it); renderLib();
+  queue = it.pcms.map(p => URL.createObjectURL(new Blob([Core.pcmToWav([p], it.rate || 24000)], { type: 'audio/wav' })));
+  currentWav = null; showPlayer(it.title, it.script);
+  if (queue.length && player.paused) playQueue(0);
+  for (let i = it.pcms.length; i < chunks.length; i++) {
+    say(`음성 만드는 중 ${i + 1}/${chunks.length} — 만든 부분부터 바로 재생돼요. 화면을 켜 둔 채 기다려 주세요.`);
+    const r = await tts(chunks[i], signal);
+    it.rate = r.rate; it.pcms.push(r.pcm); await put(it);
+    queue.push(URL.createObjectURL(new Blob([Core.pcmToWav([r.pcm], r.rate)], { type: 'audio/wav' })));
+    if (player.paused && (player.ended || !player.src)) playQueue(queue.length - 1);
+    prog(0.32 + 0.66 * (i + 1) / chunks.length);
+  }
+  it.wav = new Blob([Core.pcmToWav(it.pcms, it.rate || 24000)], { type: 'audio/wav' });
+  it.secs = it.pcms.reduce((a, p) => a + p.length, 0) / 2 / (it.rate || 24000);
+  it.done = true; delete it.pcms; await put(it);
+  currentWav = it.wav; prog(1);
+  say(`완성! 약 ${Math.max(1, Math.round(it.secs / 60))}분 분량이에요. 보관함에 저장했어요.`);
+}
+
 async function run() {
   const url = Core.extractYouTubeUrl($('url').value);
   if (!url) return say('유튜브 링크를 찾지 못했어요.', true);
-  if (!ls.get('key', '')) { $('setup').hidden = false; return say('먼저 API 키를 입력해 주세요.', true); }
-  abort = new AbortController(); const { signal } = abort;
-  $('go').disabled = true; $('stop').hidden = false; prog(0.03);
-  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  const lock = await begin(); if (lock === false) return; const { signal } = abort;
+  prog(0.03);
   try {
-    say('영상을 보고 한국어 원고를 쓰는 중이에요… (20분 영상 기준 1~3분)');
+    say('영상을 보고 한국어 원고를 쓰는 중이에요… (20분 영상 기준 1~3분)\n화면을 켜 둔 채 기다려 주세요.');
     const tick = setInterval(() => { const w = parseFloat($('prog').style.width) || 0; if (w < 30) prog((w + 1) / 100); }, 2000);
     let script; try { script = await makeScript(url, segVal('mode'), signal); } finally { clearInterval(tick); }
-    const lines = script.split('\n'); const title = lines[0].replace(/^#+\s*/, '').trim().slice(0, 80) || '제목 없음';
+    const title = script.split('\n')[0].replace(/^#+\s*/, '').trim().slice(0, 80) || '제목 없음';
+    const it = { id: Date.now(), title, url, script, done: false };
+    await put(it); renderLib();               // 원고부터 바로 저장
     showPlayer(title, script); prog(0.32);
-
     if (segVal('engine') === 'device') { speakDevice(script, title); prog(1); return; }
-
-    const chunks = Core.splitScript(script, 1200);
-    queue = []; currentWav = null; const pcms = []; let rate = 24000;
-    for (let i = 0; i < chunks.length; i++) {
-      say(`음성 만드는 중 ${i + 1}/${chunks.length} — 첫 부분이 나오면 바로 재생돼요.`);
-      const r = await tts(chunks[i], signal); rate = r.rate; pcms.push(r.pcm);
-      queue.push(URL.createObjectURL(new Blob([Core.pcmToWav([r.pcm], rate)], { type: 'audio/wav' })));
-      if (i === 0) playQueue(0);
-      prog(0.32 + 0.66 * (i + 1) / chunks.length);
-    }
-    currentWav = new Blob([Core.pcmToWav(pcms, rate)], { type: 'audio/wav' });
-    const secs = pcms.reduce((a, p) => a + p.length, 0) / 2 / rate;
-    await store('readwrite', s => s.put({ id: Date.now(), title, url, script, wav: currentWav, secs }));
-    renderLib(); prog(1);
-    say(`완성! 약 ${Math.max(1, Math.round(secs / 60))}분 분량이에요. 보관함에 저장했어요.`);
-  } catch (e) {
-    if (e.name === 'AbortError') say('중단했어요.');
-    else if (e.status === 400 && /API key/i.test(e.message)) { $('setup').hidden = false; say('API 키가 올바르지 않아요. 다시 입력해 주세요.', true); }
-    else say('문제가 생겼어요: ' + e.message, true);
-  } finally {
-    $('go').disabled = false; $('stop').hidden = true; abort = null; try { lock?.release(); } catch {}
-  }
+    await synth(it, signal);
+  } catch (e) { fail(e); }
+  finally { finish(lock); }
+}
+async function resume(id) {
+  const it = await get(id); if (!it) return;
+  const lock = await begin(); if (lock === false) return;
+  try { await synth(it, abort.signal); } catch (e) { fail(e); } finally { finish(lock); }
 }
 $('go').onclick = run;
 $('stop').onclick = () => { abort?.abort(); speechSynthesis.cancel(); };
@@ -321,6 +361,7 @@ if (shared) {
   if (ls.get('key', '') && ls.get('auto', '1') === '1') run();
 }
 renderLib();
+try { navigator.storage?.persist?.(); } catch {}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 </script>
