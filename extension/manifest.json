@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "유튜브 자막을 한국어로 듣기",
+  "version": "1.0.0",
+  "description": "열린 유튜브 영상의 스크립트를 ko-listen으로 가져옵니다.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["https://raengdori.github.io/ko-listen/*"],
+  "action": { "default_popup": "popup.html" }
+}
