@@ -63,8 +63,8 @@ a{color:#ffb39f}
     </div>
     <label>목소리</label>
     <div class="seg" id="engine">
-      <button data-v="gemini" class="on">AI 음성 (자연스러움)</button>
-      <button data-v="device">폰 기본 음성 (빠름)</button>
+      <button data-v="device" class="on">폰 기본 음성 (무료)</button>
+      <button data-v="gemini">AI 음성 (자연스러움)</button>
     </div>
     <div class="row" style="margin-top:14px">
       <button id="go">한국어 음성 만들기</button>
@@ -77,6 +77,12 @@ a{color:#ffb39f}
   <section class="card" id="playerCard" hidden>
     <b id="nowTitle">재생</b>
     <audio id="player" controls preload="auto"></audio>
+    <div class="row" id="ttsCtl" hidden style="margin-top:10px">
+      <button id="ttsToggle">일시정지</button>
+      <button class="ghost" id="ttsBack">15초 전</button>
+      <button class="ghost" id="ttsRestart">처음부터</button>
+    </div>
+    <p class="hint" id="ttsPos"></p>
     <div class="row" style="margin-top:8px">
       <select id="rate"><option value="1">1.0배속</option><option value="1.15">1.15배속</option><option value="1.3" selected>1.3배속</option><option value="1.5">1.5배속</option></select>
       <button id="dl" class="ghost">파일로 저장</button>
@@ -115,10 +121,10 @@ let abort = null, queue = [], qi = 0, currentWav = null, currentTitle = '';
 // ---------- 설정 ----------
 const segVal = id => $(id).querySelector('.on').dataset.v;
 for (const id of ['mode', 'engine']) {
-  const saved = ls.get(id);
+  const saved = ls.get(id === 'engine' ? 'engine2' : id);
   $(id).querySelectorAll('button').forEach(b => {
     if (saved) b.classList.toggle('on', b.dataset.v === saved);
-    b.onclick = () => { $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); ls.set(id, b.dataset.v); };
+    b.onclick = () => { $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); ls.set(id === 'engine' ? 'engine2' : id, b.dataset.v); };
   });
 }
 $('voice').value = ls.get('voice', 'Kore');
@@ -226,7 +232,7 @@ async function tts(text, signal) {
 
 // ---------- 재생 ----------
 const player = $('player');
-function playQueue(startIdx = 0) { qi = startIdx; if (queue[qi]) { player.src = queue[qi]; player.playbackRate = +$('rate').value; player.play().catch(() => {}); } }
+function playQueue(startIdx = 0) { if (sp) stopSpeak(); qi = startIdx; if (queue[qi]) { player.src = queue[qi]; player.playbackRate = +$('rate').value; player.play().catch(() => {}); } }
 player.onended = () => { if (queue.length > qi + 1) playQueue(qi + 1); };
 player.onplay = () => { player.playbackRate = +$('rate').value; };
 function media(title) {
@@ -246,13 +252,48 @@ $('dl').onclick = () => {
   a.click();
 };
 
-function speakDevice(script, title) {
-  speechSynthesis.cancel();
-  const parts = Core.splitScript(script, 200);
-  const voice = speechSynthesis.getVoices().find(v => v.lang.startsWith('ko'));
-  parts.forEach(p => { const u = new SpeechSynthesisUtterance(p); u.lang = 'ko-KR'; if (voice) u.voice = voice; u.rate = +$('rate').value; speechSynthesis.speak(u); });
-  say('폰 기본 음성으로 읽는 중이에요. 화면이 꺼지면 멈출 수 있어요. 끊김 없이 들으려면 AI 음성을 쓰세요.');
+// 폰 기본 음성: 문장 단위로 읽고, 어디까지 읽었는지 기억해서 이어 듣기
+let sp = null;  // { key, parts, i, paused, lock }
+function speakDevice(script, title, key = title) {
+  speechSynthesis.cancel(); player.pause(); player.hidden = true; $('ttsCtl').hidden = false;
+  const parts = Core.splitScript(script, 160);
+  const saved = +ls.get('pos:' + key, '0');
+  sp = { key, parts, i: saved < parts.length ? saved : 0, paused: false, lock: null };
+  navigator.wakeLock?.request('screen').then(l => sp && (sp.lock = l)).catch(() => {});
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title, artist: '한국어로 듣기 · 폰 음성' });
+    navigator.mediaSession.setActionHandler('pause', toggleSpeak); navigator.mediaSession.setActionHandler('play', toggleSpeak);
+  }
+  speakNext();
+  say(sp.i ? '지난번 읽던 곳부터 이어서 읽어요.' : '폰 기본 음성으로 읽는 중이에요. 화면은 켜 둔 상태로 유지돼요.');
 }
+function speakNext() {
+  if (!sp || sp.paused) return;
+  const { parts } = sp;
+  $('ttsPos').textContent = `${Math.min(sp.i + 1, parts.length)} / ${parts.length} 문장`;
+  ls.set('pos:' + sp.key, String(sp.i));
+  if (sp.i >= parts.length) { ls.set('pos:' + sp.key, '0'); say('끝까지 읽었어요.'); $('ttsToggle').textContent = '다시 듣기'; try { sp.lock?.release(); } catch {} sp.paused = true; sp.i = 0; return; }
+  const u = new SpeechSynthesisUtterance(parts[sp.i]);
+  u.lang = 'ko-KR'; u.rate = +$('rate').value;
+  const v = speechSynthesis.getVoices().find(v => v.lang.replace('_', '-').startsWith('ko')); if (v) u.voice = v;
+  const mine = sp;
+  u.onend = () => { if (sp === mine && !sp.paused) { sp.i++; speakNext(); } };
+  u.onerror = e => { if (sp === mine && !sp.paused && e.error !== 'interrupted' && e.error !== 'canceled') { sp.i++; speakNext(); } };
+  speechSynthesis.speak(u);
+}
+function toggleSpeak() {
+  if (!sp) return;
+  sp.paused = !sp.paused; speechSynthesis.cancel();
+  $('ttsToggle').textContent = sp.paused ? '이어서 듣기' : '일시정지';
+  if (!sp.paused) { navigator.wakeLock?.request('screen').then(l => sp.lock = l).catch(() => {}); speakNext(); }
+  else { try { sp.lock?.release(); } catch {} }
+}
+$('ttsToggle').onclick = toggleSpeak;
+$('ttsBack').onclick = () => { if (!sp) return; sp.i = Math.max(0, sp.i - 3); speechSynthesis.cancel(); sp.paused = false; $('ttsToggle').textContent = '일시정지'; speakNext(); };
+$('ttsRestart').onclick = () => { if (!sp) return; sp.i = 0; speechSynthesis.cancel(); sp.paused = false; $('ttsToggle').textContent = '일시정지'; speakNext(); };
+$('rate').addEventListener('change', () => { if (sp && !sp.paused) { speechSynthesis.cancel(); speakNext(); } });
+function stopSpeak() { if (sp) { sp.paused = true; try { sp.lock?.release(); } catch {} } speechSynthesis.cancel(); sp = null; $('ttsCtl').hidden = true; player.hidden = false; }
+speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => {};
 
 // ---------- 보관함 (IndexedDB) ----------
 const db = new Promise((res, rej) => {
@@ -283,12 +324,12 @@ async function renderLib() {
     const made = (it.pcms || []).length, total = it.total || 0;
     const mins = Math.max(1, Math.round((it.secs || 0) / 60));
     sm.textContent = new Date(it.id).toLocaleString('ko-KR') + ' · ' +
-      (it.done ? mins + '분' : total ? `만드는 중 ${made}/${total}` : '원고만 저장됨');
+      (it.done ? mins + '분' : total ? `AI 음성 만드는 중 ${made}/${total}` : '원고 · 폰 음성으로 듣기');
     t.append(sm);
     const btns = [];
     if (it.done || made) { const b = document.createElement('button'); b.textContent = '재생'; b.onclick = () => playItem(it); btns.push(b); }
-    if (!it.done) { const v = document.createElement('button'); v.className = 'ghost'; v.textContent = '폰 음성'; v.onclick = () => { showPlayer(it.title, it.script); speakDevice(it.script, it.title); }; btns.push(v); }
-    if (!it.done) { const b = document.createElement('button'); b.textContent = '이어서 만들기'; b.className = made ? 'ghost' : ''; b.onclick = () => resume(it.id); btns.push(b); }
+    if (!it.done) { const v = document.createElement('button'); v.className = 'ghost'; v.textContent = '폰 음성'; v.onclick = () => { showPlayer(it.title, it.script); speakDevice(it.script, it.title, String(it.id)); scrollTo({ top: 0, behavior: 'smooth' }); }; btns.push(v); }
+    if (!it.done) { const b = document.createElement('button'); b.textContent = made ? '이어서 만들기' : 'AI 음성 만들기'; b.className = made ? 'ghost' : ''; b.onclick = () => resume(it.id); btns.push(b); }
     const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '삭제';
     del.onclick = async () => { await store('readwrite', s => s.delete(it.id)); renderLib(); };
     row.append(t, ...btns, del); $('lib').append(row);
@@ -351,7 +392,7 @@ async function run() {
     const it = { id: Date.now(), title, url, script, done: false };
     await put(it); renderLib();               // 원고부터 바로 저장
     showPlayer(title, script); prog(0.32);
-    if (segVal('engine') === 'device') { speakDevice(script, title); prog(1); return; }
+    if (segVal('engine') === 'device') { speakDevice(script, title, String(it.id)); prog(1); return; }
     await synth(it, signal);
   } catch (e) { fail(e); }
   finally { finish(lock); }
@@ -362,7 +403,7 @@ async function resume(id) {
   try { await synth(it, abort.signal); } catch (e) { fail(e); } finally { finish(lock); }
 }
 $('go').onclick = run;
-$('stop').onclick = () => { abort?.abort(); speechSynthesis.cancel(); };
+$('stop').onclick = () => { abort?.abort(); };
 
 $('saveKey').onclick = async () => {
   const k = $('key').value.trim(); if (!k) return;
