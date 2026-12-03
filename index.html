@@ -71,7 +71,8 @@ a{color:#ffb39f}
       <button id="stop" class="ghost" hidden>중단</button>
     </div>
     <div class="bar"><i id="prog"></i></div>
-    <div id="status"></div>
+    <div id="status" role="status"></div>
+    <p class="hint" id="timing" hidden></p>
   </section>
 
   <section class="card" id="playerCard" hidden>
@@ -98,6 +99,8 @@ a{color:#ffb39f}
 
   <details class="card">
     <summary>설정</summary>
+    <label for="duration">영상 길이 (분, 자동 확인이 안 될 때)</label>
+    <input id="duration" type="number" min="0.01" max="1440" step="any" placeholder="자동 확인">
     <label for="voice">AI 목소리</label>
     <select id="voice"><option>Kore</option><option>Charon</option><option>Aoede</option><option>Puck</option><option>Leda</option><option>Orus</option></select>
     <label for="mText">원고용 모델 (비우면 자동)</label>
@@ -110,6 +113,7 @@ a{color:#ffb39f}
 </main>
 
 <script src="core.js"></script>
+<script src="request.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -141,46 +145,44 @@ $('resetKey').onclick = () => { $('setup').hidden = false; $('key').focus(); };
 $('rate').onchange = () => { $('player').playbackRate = +$('rate').value; ls.set('rate', $('rate').value); };
 
 const say = (msg, isErr) => { $('status').textContent = msg; $('status').className = isErr ? 'err' : ''; };
-const prog = p => $('prog').style.width = Math.round(p * 100) + '%';
-
-// ---------- API ----------
-async function call(path, body, signal, step = '') {
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const r = await fetch(API + path, {
-      method: body ? 'POST' : 'GET', signal,
-      headers: { 'x-goog-api-key': ls.get('key', ''), 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined
-    });
-    if (r.ok) return r.json();
-    const j = await r.json().catch(() => ({}));
-    const raw = JSON.stringify(j);
-    const msg = j.error?.message || r.statusText;
-    const quota = (raw.match(/"quotaId":"([^"]+)"/) || [])[1] || '';
-    if (r.status === 429 && /PerDay/i.test(quota + msg)) {        // 하루 한도: 기다려도 안 풀림
-      const e = new Error(msg); e.status = 429; e.daily = true; e.step = step; e.quota = quota; throw e;
-    }
-    if ((r.status === 429 || r.status >= 500) && attempt < 5) {
-      const d = raw.match(/"retryDelay":"(\d+)/);
-      const wait = Math.min(90, d ? +d[1] + 2 : 15 * (attempt + 1));
-      for (let left = wait; left > 0; left--) {
-        say(`${step} 분당 사용량 제한에 걸려서 ${left}초 뒤 다시 시도해요… (${attempt + 1}/5)`);
-        await new Promise(res => setTimeout(res, 1000));
-        if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-      }
-      continue;
-    }
-    const e = new Error(msg); e.status = r.status; e.step = step; e.quota = quota; throw e;
-  }
+let percent = 0, started = 0, timingTimer, waitInfo = null, eta = null;
+function timing() {
+  const elapsed = Math.floor((Date.now() - started) / 1000);
+  const details = [percent + '%', '경과 ' + elapsed + '초'];
+  if (waitInfo?.queued) details.push('다른 API 요청을 기다리는 중');
+  else if (waitInfo?.wait) details.push((waitInfo.attempt ? '재시도' : '다음 호출') + '까지 ' + waitInfo.wait + '초');
+  else if (eta !== null) details.push('예상 남은 시간 약 ' + Math.max(1, Math.ceil((eta - Date.now()) / 1000)) + '초');
+  $('timing').textContent = details.join(' · ');
+}
+function prog(p) {
+  percent = Math.round(p * 100);
+  $('prog').style.width = percent + '%';
+  if (started) timing();
+}
+function progress(message, completed, total, from, to, since, base) {
+  waitInfo = null;
+  eta = completed > base && completed < total
+    ? Date.now() + (Date.now() - since) / (completed - base) * (total - completed) : null;
+  say(message);
+  prog(from + (to - from) * completed / Math.max(1, total));
 }
 
-async function models() {
+const request = GeminiRequest.create({
+  fetch: (url, options) => fetch(url, options), storage: ls, locks: navigator.locks,
+  report(info) { if (started && info.step) { waitInfo = info; timing(); } }
+});
+function call(path, body, signal, step = '', kind = 'models') {
+  return request(API + path, { body, signal, step, kind, key: ls.get('key', '') });
+}
+
+async function models(signal, step = '') {
   let cached = null;
   try { cached = JSON.parse(ls.get('models', 'null')); } catch {}
   if (!cached) {
     const all = [];
     let page = '';
     do {
-      const j = await call('/models?pageSize=200' + (page ? '&pageToken=' + page : ''));
+      const j = await call('/models?pageSize=200' + (page ? '&pageToken=' + encodeURIComponent(page) : ''), undefined, signal, step);
       all.push(...(j.models || [])); page = j.nextPageToken;
     } while (page);
     cached = Core.pickModels(all);
@@ -201,32 +203,100 @@ function prompt(mode) {
 - 타임스탬프, 마크다운 기호, 괄호 속 설명 없이 읽을 문장만 출력해.`;
 }
 
-async function makeScript(url, mode, signal) {
-  const { text } = await models();
-  const req = lite => ({
-    contents: [{ parts: [lite ? { fileData: { fileUri: url }, videoMetadata: { fps: 0.5 } } : { fileData: { fileUri: url } }, { text: prompt(mode) }] }],
-    generationConfig: Object.assign({ temperature: 0.3, maxOutputTokens: 32768 }, lite ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {})
+const SEGMENT_SECONDS = 300;
+let iframeApi;
+function videoDuration(url, signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve(0);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-1000px;top:0';
+    host.setAttribute('aria-hidden', 'true');
+    const mount = document.createElement('div');
+    host.append(mount);
+    document.body.append(host);
+    let player, poll, finished = false;
+    function finish(duration = 0) {
+      if (finished) return;
+      finished = true;
+      clearInterval(poll); clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      player?.destroy(); host.remove();
+      resolve(duration);
+    }
+    const cancel = () => finish();
+    const timer = setTimeout(cancel, 10000);
+    signal.addEventListener('abort', cancel, { once: true });
+    if (!iframeApi) {
+      iframeApi = new Promise((ready, reject) => {
+        if (window.YT?.Player) return ready();
+        window.onYouTubeIframeAPIReady = ready;
+        const script = document.createElement('script');
+        script.src = 'https://www.youtube.com/iframe_api';
+        script.onerror = reject;
+        document.head.append(script);
+      }).catch(error => { iframeApi = null; throw error; });
+    }
+    iframeApi.then(() => {
+      if (finished) return;
+      player = new window.YT.Player(mount, {
+        width: 200, height: 200, videoId: new URL(url).searchParams.get('v'),
+        playerVars: { origin: location.origin },
+        events: {
+          onError: cancel,
+          onReady({ target }) {
+            if (finished) return;
+            poll = setInterval(() => {
+              const duration = target.getDuration();
+              if (Number.isFinite(duration) && duration > 0) finish(Math.ceil(duration));
+            }, 250);
+          }
+        }
+      });
+    }).catch(cancel);
   });
-  let j;
-  try { j = await call(`/models/${text}:generateContent`, req(true), signal, '[원고 단계]'); }
-  catch (e) {   // 저해상도 옵션을 모델이 거부하면 기본 설정으로 한 번 더
-    if (e.status === 400 && /(mediaResolution|videoMetadata|fps|Unknown name|Invalid JSON)/i.test(e.message)) j = await call(`/models/${text}:generateContent`, req(false), signal, '[원고 단계]');
-    else throw e;
-  }
-  const out = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
-  if (!out) throw new Error('원고가 비어 있어요. 비공개·연령제한 영상이거나 처리할 수 없는 영상일 수 있어요.');
-  return out;
 }
 
-async function tts(text, signal) {
-  const { tts } = await models();
+async function makeSegment(it, segment, signal) {
+  const [start, end] = segment;
+  const clipped = end !== null;
+  const instruction = clipped
+    ? `영상의 ${start}초부터 ${end}초 직전까지만 처리해. 다른 구간의 내용을 포함하지 마. ` +
+      (start ? '첫 줄 제목 지시를 무시하고 본문만 출력해. 말이나 참고할 자막이 전혀 없으면 NO_CONTENT만 출력해.' : '')
+    : '';
+  function requestBody(low, fps) {
+    const videoMetadata = { ...(clipped ? { startOffset: start + 's', endOffset: end + 's' } : {}), ...(fps ? { fps: 0.5 } : {}) };
+    return {
+      contents: [{ parts: [
+        { fileData: { fileUri: it.url }, ...(Object.keys(videoMetadata).length ? { videoMetadata } : {}) },
+        { text: prompt(it.mode) + '\n' + instruction }
+      ] }],
+      generationConfig: { temperature: 0.3, maxOutputTokens: 32768, ...(low ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}) }
+    };
+  }
+  const generate = (low, fps) => call(`/models/${it.textModel}:generateContent`, requestBody(low, fps), signal, '[원고 단계]', 'video');
+  let response;
+  try { response = await generate(true, true); }
+  catch (e) {
+    if (e.status !== 400 || !/media.?resolution|video.?metadata|fps|Unknown name|Invalid JSON/i.test(e.message)) throw e;
+    response = await generate(false, false);
+  }
+  const candidate = response.candidates?.[0];
+  if (candidate?.finishReason === 'MAX_TOKENS') return null;
+  const out = (candidate?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
+  if (!out || candidate.finishReason && candidate.finishReason !== 'STOP') {
+    throw new Error('원고가 완성되지 않았어요. 영상 공개 상태와 모델 설정을 확인해 주세요.');
+  }
+  return start && out === 'NO_CONTENT' ? '' : out;
+}
+
+async function tts(text, signal, tts, voice) {
   const j = await call(`/models/${tts}:generateContent`, {
     contents: [{ parts: [{ text: '차분하고 또렷한 라디오 진행자 톤으로 읽어 줘: ' + text }] }],
     generationConfig: { responseModalities: ['AUDIO'],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ls.get('voice', 'Kore') } } } }
-  }, signal, '[음성 단계]');
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
+  }, signal, '[음성 단계]', 'audio');
   const part = (j.candidates?.[0]?.content?.parts || []).find(p => p.inlineData);
-  if (!part) throw new Error('음성이 생성되지 않았어요.');
+  if (!part?.inlineData?.data || j.candidates[0].finishReason && j.candidates[0].finishReason !== 'STOP') throw new Error('음성이 생성되지 않았어요.');
   return Core.toPcm(Core.b64ToBytes(part.inlineData.data), part.inlineData.mimeType);
 }
 
@@ -301,7 +371,7 @@ const db = new Promise((res, rej) => {
   r.onupgradeneeded = () => r.result.createObjectStore('items', { keyPath: 'id' });
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
-async function store(mode, fn) { const d = await db; return new Promise((res, rej) => { const tx = d.transaction('items', mode); const q = fn(tx.objectStore('items')); tx.oncomplete = () => res(q?.result); tx.onerror = () => rej(tx.error); }); }
+async function store(mode, fn) { const d = await db; return new Promise((res, rej) => { const tx = d.transaction('items', mode); const q = fn(tx.objectStore('items')); tx.oncomplete = () => res(q?.result); tx.onabort = tx.onerror = () => rej(tx.error || new Error('보관함에 저장하지 못했어요.')); }); }
 const put = it => store('readwrite', s => s.put(it));
 const get = id => store('readonly', s => s.get(id));
 function itemWav(it) {   // 완성본이면 저장된 wav, 아니면 지금까지 만든 조각으로 wav
@@ -324,14 +394,22 @@ async function renderLib() {
     const made = (it.pcms || []).length, total = it.total || 0;
     const mins = Math.max(1, Math.round((it.secs || 0) / 60));
     sm.textContent = new Date(it.id).toLocaleString('ko-KR') + ' · ' +
-      (it.done ? mins + '분' : total ? `AI 음성 만드는 중 ${made}/${total}` : '원고 · 폰 음성으로 듣기');
+      (!it.script ? `원고 ${it.sections?.length || 0}/${it.segments?.length || '?'} 구간 저장` : it.done ? mins + '분' : total ? `AI 음성 만드는 중 ${made}/${total}` : '원고 · 폰 음성으로 듣기');
     t.append(sm);
     const btns = [];
     if (it.done || made) { const b = document.createElement('button'); b.textContent = '재생'; b.onclick = () => playItem(it); btns.push(b); }
-    if (!it.done) { const v = document.createElement('button'); v.className = 'ghost'; v.textContent = '폰 음성'; v.onclick = () => { showPlayer(it.title, it.script); speakDevice(it.script, it.title, String(it.id)); scrollTo({ top: 0, behavior: 'smooth' }); }; btns.push(v); }
-    if (!it.done) { const b = document.createElement('button'); b.textContent = made ? '이어서 만들기' : 'AI 음성 만들기'; b.className = made ? 'ghost' : ''; b.onclick = () => resume(it.id); btns.push(b); }
+    if (it.script && !it.done) { const v = document.createElement('button'); v.className = 'ghost'; v.textContent = '폰 음성'; v.onclick = () => { showPlayer(it.title, it.script); speakDevice(it.script, it.title, String(it.id)); scrollTo({ top: 0, behavior: 'smooth' }); }; btns.push(v); }
+    if (!it.done) { const b = document.createElement('button'); b.textContent = !it.script || made || it.total ? '이어서 만들기' : 'AI 음성 만들기'; b.className = made ? 'ghost' : ''; b.onclick = () => resume(it.id); btns.push(b); }
     const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '삭제';
-    del.onclick = async () => { await store('readwrite', s => s.delete(it.id)); renderLib(); };
+    del.onclick = async () => { if (abort) return;
+      const remove = () => store('readwrite', s => s.delete(it.id));
+      if (navigator.locks) {
+        await navigator.locks.request('ko-listen-job:' + it.id, { ifAvailable: true }, lock => {
+          if (lock) return remove();
+          say('다른 탭에서 이 항목을 만드는 중이에요.');
+        });
+      } else await remove();
+      renderLib(); };
     row.append(t, ...btns, del); $('lib').append(row);
   }
 }
@@ -341,36 +419,45 @@ async function begin() {
   if (!ls.get('key', '')) { $('setup').hidden = false; say('먼저 API 키를 입력해 주세요.', true); return false; }
   if (abort) { say('이미 만드는 중이에요.'); return false; }
   abort = new AbortController();
+  started = Date.now(); waitInfo = null; eta = null;
+  $('timing').hidden = false; prog(0); timingTimer = setInterval(timing, 1000);
   $('go').disabled = true; $('stop').hidden = false;
   let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
   return lock;
 }
-function finish(lock) { $('go').disabled = false; $('stop').hidden = true; abort = null; try { lock?.release(); } catch {} renderLib(); }
+function finish(lock) { clearInterval(timingTimer); waitInfo = null; eta = null; timing(); started = 0; $('go').disabled = false; $('stop').hidden = true; abort = null; try { lock?.release(); } catch {} renderLib(); }
 function fail(e) {
   if (e.name === 'AbortError') return say('중단했어요. 보관함에서 "이어서 만들기"로 계속할 수 있어요.');
   if (e.status === 400 && /API key/i.test(e.message)) { $('setup').hidden = false; return say('API 키가 올바르지 않아요. 다시 입력해 주세요.', true); }
   const step = e.step ? e.step + ' ' : '';
-  if (e.daily) return say(`${step}오늘 무료 사용 한도를 다 썼어요. 한도는 매일 오후 5시(한국시간)에 초기화돼요.\n그 뒤에 보관함에서 "이어서 만들기"를 누르면 이어서 만들어져요. 지금 바로 들으려면 보관함의 '폰 음성' 버튼을 누르세요(원고는 저장돼 있어요).\n(${e.quota || e.message})`, true);
-  if (e.status === 429) return say(`${step}분당 사용량 제한이 계속 걸려요. 1~2분 뒤 보관함의 "이어서 만들기"를 눌러 주세요.\n(${e.quota || e.message})`, true);
+  if (e.daily) return say(`${step}일일 사용 한도에 도달했어요. 미국 태평양 시간 자정에 한도가 초기화되면 보관함에서 이어서 만들 수 있어요.`, true);
+  if (e.status === 429) return say(`${step}API 사용량 한도에 도달했어요. 잠시 후 보관함에서 이어서 만들 수 있어요.`, true);
   say(`${step}문제가 생겼어요: ${e.message}\n지금까지 만든 부분은 보관함에 저장돼 있어요.`, true);
 }
 
 // 원고 → 음성 (조각마다 저장, 중단돼도 이어서 가능)
 async function synth(it, signal) {
+  it.voice ||= ls.get('voice', 'Kore');
+  it.ttsModel ||= (await models(signal, '[음성 단계]')).tts;
+  if (!it.ttsModel) throw new Error('사용할 수 있는 음성 모델이 없어요.');
   it.chunkSize = it.chunkSize || ((it.pcms || []).length ? 1200 : 3000);
   const chunks = Core.splitScript(it.script, it.chunkSize);
   it.total = chunks.length; it.pcms = it.pcms || [];
   await put(it); renderLib();
   queue = it.pcms.map(p => URL.createObjectURL(new Blob([Core.pcmToWav([p], it.rate || 24000)], { type: 'audio/wav' })));
   currentWav = null; showPlayer(it.title, it.script);
-  if (queue.length && player.paused) playQueue(0);
+  if (sp) stopSpeak();
+  player.pause(); player.removeAttribute('src'); player.load();
+  if (queue.length) playQueue(0);
+  const base = it.pcms.length, since = Date.now();
   for (let i = it.pcms.length; i < chunks.length; i++) {
-    say(`음성 만드는 중 ${i + 1}/${chunks.length} — 만든 부분부터 바로 재생돼요. 화면을 켜 둔 채 기다려 주세요.`);
-    const r = await tts(chunks[i], signal);
+    progress(`음성 ${i}/${chunks.length} 조각 저장 · 다음 조각 만드는 중`, i, chunks.length, 0.5, 1, since, base);
+    const r = await tts(chunks[i], signal, it.ttsModel, it.voice);
+    if (!r.pcm.length || (i && it.rate && it.rate !== r.rate)) throw new Error('음성 형식이 달라 이 조각을 저장할 수 없어요.');
     it.rate = r.rate; it.pcms.push(r.pcm); await put(it);
     queue.push(URL.createObjectURL(new Blob([Core.pcmToWav([r.pcm], r.rate)], { type: 'audio/wav' })));
     if (player.paused && (player.ended || !player.src)) playQueue(queue.length - 1);
-    prog(0.32 + 0.66 * (i + 1) / chunks.length);
+    prog(0.5 + 0.5 * (i + 1) / chunks.length);
   }
   it.wav = new Blob([Core.pcmToWav(it.pcms, it.rate || 24000)], { type: 'audio/wav' });
   it.secs = it.pcms.reduce((a, p) => a + p.length, 0) / 2 / (it.rate || 24000);
@@ -379,28 +466,103 @@ async function synth(it, signal) {
   say(`완성! 약 ${Math.max(1, Math.round(it.secs / 60))}분 분량이에요. 보관함에 저장했어요.`);
 }
 
-async function run() {
-  const url = Core.extractYouTubeUrl($('url').value);
-  if (!url) return say('유튜브 링크를 찾지 못했어요.', true);
-  const lock = await begin(); if (lock === false) return; const { signal } = abort;
-  prog(0.03);
+async function processItem(it, signal) {
+  if (!it.script) {
+    const endProgress = it.engine === 'device' ? 1 : 0.5;
+    const entered = Number($('duration').value);
+    if (!it.segments || (it.segments[0][1] === null && !it.sections.length && entered > 0 && entered <= 1440)) {
+      say('영상 길이를 확인하는 중이에요…');
+      const duration = entered > 0 && entered <= 1440 ? Math.ceil(entered * 60) : await videoDuration(it.url, signal);
+      signal.throwIfAborted();
+      it.segments = duration > SEGMENT_SECONDS
+        ? Array.from({ length: Math.ceil(duration / SEGMENT_SECONDS) }, (_, i) =>
+          [i * SEGMENT_SECONDS, Math.min((i + 1) * SEGMENT_SECONDS, duration)])
+        : [[0, duration || null]];
+      it.sections = [];
+      await put(it);
+      $('duration').value = '';
+    }
+    if (!it.textModel) {
+      it.textModel = (await models(signal, '[원고 단계]')).text;
+      if (!it.textModel) throw new Error('사용할 수 있는 원고 모델이 없어요.');
+      await put(it);
+    }
+    const base = it.sections.length, since = Date.now();
+    while (it.sections.length < it.segments.length) {
+      const i = it.sections.length;
+      progress(`원고 ${i}/${it.segments.length} 구간 저장 · 다음 구간 만드는 중`, i, it.segments.length, 0, endProgress, since, base);
+      signal.throwIfAborted();
+      const segment = it.segments[i];
+      const result = await makeSegment(it, segment, signal);
+      if (result === null) {
+        const [start, end] = segment;
+        if (end === null) {
+          // 다음 재개 때 영상 길이를 다시 확인하거나 설정에 입력한 길이를 사용합니다.
+          delete it.segments;
+          await put(it);
+          throw new Error('원고가 출력 한도를 넘었어요. 설정에 영상 길이를 입력하고 이어서 만들어 주세요.');
+        }
+        if (end - start <= 30) throw new Error('이 구간의 원고가 출력 한도를 넘었어요.');
+        const mid = Math.floor((start + end) / 2);
+        it.segments.splice(i, 1, [start, mid], [mid, end]);
+      } else {
+        it.sections.push(result);
+      }
+      await put(it);
+      await renderLib();
+      prog(endProgress * it.sections.length / it.segments.length);
+    }
+    it.script = it.sections.filter(Boolean).join('\n\n');
+    it.title = it.script.split('\n')[0].replace(/^#+\s*/, '').trim().slice(0, 80) || it.title;
+    delete it.sections; delete it.segments;
+    await put(it);
+    await renderLib();
+    signal.throwIfAborted();
+    if (it.engine === 'device') {
+      currentWav = null;
+      showPlayer(it.title, it.script);
+      speakDevice(it.script, it.title, String(it.id));
+      prog(1);
+      return;
+    }
+  }
+  prog(0.5);
+  await synth(it, signal);
+}
+
+async function workOn(id, task) {
+  const lock = await begin();
+  if (lock === false) return;
+  const { signal } = abort;
   try {
-    say('영상을 보고 한국어 원고를 쓰는 중이에요… (20분 영상 기준 1~3분)\n화면을 켜 둔 채 기다려 주세요.');
-    const tick = setInterval(() => { const w = parseFloat($('prog').style.width) || 0; if (w < 30) prog((w + 1) / 100); }, 2000);
-    let script; try { script = await makeScript(url, segVal('mode'), signal); } finally { clearInterval(tick); }
-    const title = script.split('\n')[0].replace(/^#+\s*/, '').trim().slice(0, 80) || '제목 없음';
-    const it = { id: Date.now(), title, url, script, done: false };
-    await put(it); renderLib();               // 원고부터 바로 저장
-    showPlayer(title, script); prog(0.32);
-    if (segVal('engine') === 'device') { speakDevice(script, title, String(it.id)); prog(1); return; }
-    await synth(it, signal);
+    if (navigator.locks) {
+      await navigator.locks.request('ko-listen-job:' + id, { ifAvailable: true }, async itemLock => {
+        if (itemLock) await task(signal);
+        else say('다른 탭에서 이 항목을 만드는 중이에요.');
+      });
+    } else await task(signal);
   } catch (e) { fail(e); }
   finally { finish(lock); }
 }
+
+async function run() {
+  const url = Core.extractYouTubeUrl($('url').value);
+  if (!url) return say('유튜브 링크를 찾지 못했어요.', true);
+  const it = {
+    id: Date.now(), title: '원고 만드는 중 · ' + new URL(url).searchParams.get('v'),
+    url, mode: segVal('mode'), engine: segVal('engine'), done: false
+  };
+  await workOn(it.id, async signal => {
+    await put(it);
+    await renderLib();
+    await processItem(it, signal);
+  });
+}
 async function resume(id) {
-  const it = await get(id); if (!it) return;
-  const lock = await begin(); if (lock === false) return;
-  try { await synth(it, abort.signal); } catch (e) { fail(e); } finally { finish(lock); }
+  await workOn(id, async signal => {
+    const it = await get(id);
+    if (it && !it.done) await processItem(it, signal);
+  });
 }
 $('go').onclick = run;
 $('stop').onclick = () => { abort?.abort(); };
