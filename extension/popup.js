@@ -52,8 +52,8 @@ async function sendToApp(captions) {
   const expires = Date.now() + 15000;
   while (Date.now() < expires) {
     const state = await chrome.tabs.get(tab.id);
-    if (state.status === 'complete') {
-      const [{ result }] = await chrome.scripting.executeScript({
+    if (state.url === target && state.status === 'complete') {
+      const [{ result } = {}] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         args: [captions],
         func(data) {
@@ -67,16 +67,15 @@ async function sendToApp(captions) {
           text.closest('details').open = true;
           return true;
         }
-      });
+      }).catch(() => []);
       if (result) {
         await chrome.tabs.update(tab.id, { active: true });
         return;
       }
-      throw new Error('ko-listen에서 자막 입력란을 찾지 못했어요. 배포 사이트를 새로고침해 주세요.');
     }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  throw new Error('ko-listen을 여는 데 시간이 너무 오래 걸렸어요.');
+  throw new Error('ko-listen에서 자막 입력란을 찾지 못했어요. 배포 사이트를 새로고침해 주세요.');
 }
 
 button.addEventListener('click', async () => {
