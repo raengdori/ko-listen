@@ -56,7 +56,7 @@ async function sendToApp(captions) {
       const [{ result } = {}] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         args: [captions],
-        func(data) {
+        func: function fillCaptions(data) {
           if (location.origin !== 'https://raengdori.github.io' || location.pathname !== '/ko-listen/') return false;
           const text = document.getElementById('captionInput');
           const url = document.getElementById('url');
