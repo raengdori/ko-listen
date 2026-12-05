@@ -689,7 +689,10 @@ function blogURL(value) {
  return 'https://m.blog.naver.com/'+id+'/'+no;
 }
 function cleanBlogText(text) {
- return text
+ return text.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'')
+ .replace(/https?\s*[:：]\s*\/\s*\/\s*[^\s<>"\u3000]+/gi,'')
+ .replace(/(?:m\.)?blog\s*\.\s*naver\s*\.\s*com\s*\/\s*[\w.-]+\s*\/\s*\d+\s*#?/gi,'')
+
  .replace(/!\[[^\]\n]*\]\([^\n]*?\)/g,'')
  .replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,'$1')
  .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gm,'')
