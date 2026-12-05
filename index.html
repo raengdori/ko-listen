@@ -706,6 +706,8 @@ function cleanBlogText(text) {
  .split(/\r?\n/).map(line=>line.replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/,'').replace(/\*\*|__|~~/g,'').trim())
  .filter(line=>! /^(?:[-=_*]{3,}|이미지(?:\s*\d+)?|광고|ADVERTISEMENT|본문 바로가기|메뉴 바로가기|블로그 홈|이웃추가|이웃 추가|서로이웃|공유하기|URL 복사|주소 복사|신고하기|공감(?:\s*\d+)?|댓글(?:\s*\d+)?|댓글 쓰기|댓글쓰기|공감하기|좋아요(?:\s*\d+)?|맨 위로|카테고리 이동|검색|로그인|프로필|이 블로그의 인기글|이 블로그 인기글|다른 글 보기|블로그 검색|전체보기|전체 보기|이웃 블로그|네이버 블로그|NAVER)$/i.test(line))
  .filter(line=>!/^\s*[\[\]()!]+\s*$/.test(line))
+ .filter(line=>!/^\s*[\[!()\s]*Image\s*\d+\s*[\]()!\s]*$/i.test(line))
+ .filter(line=>!/^\s*[\[!()\s]*[©ⓒ]/.test(line))
  .join('\n').replace(/\n{3,}/g,'\n\n').trim();
 }
 let blogTitle='';
@@ -724,7 +726,7 @@ $('blogFetch').onclick=async()=>{
  if(!body || body.trim().length<100) throw Error('본문 확인 실패');
  const cleaned=cleanBlogText(body);
  if(cleaned.length<100) throw Error('본문 확인 실패');
- blogTitle=title; $('blogText').value=cleaned; status.textContent='주소와 일반 메뉴 문구를 제거했어요. 남은 불필요한 내용은 직접 편집할 수 있어요.';
+ blogTitle=title; $('blogText').value=cleaned; status.textContent='주소·이미지·사진 출처를 정리했어요. (v10)';
  }catch(e){status.textContent='자동 가져오기 실패: '+e.message+' · 원문 본문을 복사해 붙여넣어 주세요.';}finally{b.disabled=false;}
 };
 $('blogPlay').onclick=async()=>{
