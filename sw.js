@@ -1,4 +1,4 @@
-const CACHE = 'ko-listen-v7';
+const CACHE = 'ko-listen-v8';
 const SHELL = ['./', './index.html', './core.js', './request.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
