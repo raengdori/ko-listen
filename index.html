@@ -688,6 +688,17 @@ function blogURL(value) {
  if(!id || !/^[\w.-]+$/.test(id) || !/^\d+$/.test(no||'')) throw Error('개별 글 링크를 입력해 주세요.');
  return 'https://m.blog.naver.com/'+id+'/'+no;
 }
+function cleanBlogText(text) {
+ return text
+ .replace(/!\[[^\]\n]*\]\([^\n]*?\)/g,'')
+ .replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,'$1')
+ .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gm,'')
+ .replace(/<?(?:https?:\/\/|www\.)[^\s<>"\u3000]+>?/gi,'')
+ .replace(/(?:blog|m\.blog|naver|youtu|youtube|instagram)\.(?:naver\.com|com|be)(?:\/[^\s<>"\u3000]*)?/gi,'')
+ .split(/\r?\n/).map(line=>line.replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/,'').replace(/\*\*|__|~~/g,'').trim())
+ .filter(line=>! /^(?:[-=_*]{3,}|이미지(?:\s*\d+)?|광고|ADVERTISEMENT|본문 바로가기|메뉴 바로가기|블로그 홈|이웃추가|이웃 추가|서로이웃|공유하기|URL 복사|주소 복사|신고하기|공감(?:\s*\d+)?|댓글(?:\s*\d+)?|댓글 쓰기|댓글쓰기|공감하기|좋아요(?:\s*\d+)?|맨 위로|카테고리 이동|검색|로그인|프로필|이 블로그의 인기글|이 블로그 인기글|다른 글 보기|블로그 검색|전체보기|전체 보기|이웃 블로그|네이버 블로그|NAVER)$/i.test(line))
+ .join('\n').replace(/\n{3,}/g,'\n\n').trim();
+}
 let blogTitle='';
 $('blogUrl').oninput=()=>{blogTitle='';};
 $('blogFetch').onclick=async()=>{
@@ -702,21 +713,22 @@ $('blogFetch').onclick=async()=>{
  const title=raw.match(/^Title:\s*(.+)$/m)?.[1]||'네이버 블로그';
  const body=raw.split('Markdown Content:')[1];
  if(!body || body.trim().length<100) throw Error('본문 확인 실패');
- const cleaned=body.replace(/!\[[^\]]*\]\([^\n]*?\)/g,'').replace(/\[([^\]]+)\]\([^\n]*?\)/g,'$1').replace(/^#{1,6}\s+/gm,'').trim();
+ const cleaned=cleanBlogText(body);
  if(cleaned.length<100) throw Error('본문 확인 실패');
- blogTitle=title; $('blogText').value=cleaned; status.textContent='가져온 글을 확인한 뒤 재생하세요. 메뉴나 댓글이 섞일 수 있어요.';
+ blogTitle=title; $('blogText').value=cleaned; status.textContent='주소와 일반 메뉴 문구를 제거했어요. 남은 불필요한 내용은 직접 편집할 수 있어요.';
  }catch(e){status.textContent='자동 가져오기 실패: '+e.message+' · 원문 본문을 복사해 붙여넣어 주세요.';}finally{b.disabled=false;}
 };
 $('blogPlay').onclick=async()=>{
  if(abort) return;
- const script=$('blogText').value.trim(), status=$('blogStatus');
+ const script=cleanBlogText($('blogText').value), status=$('blogStatus');
+ $('blogText').value=script;
  if(!script) return status.textContent='본문을 입력해 주세요.';
  if(!('speechSynthesis' in window)) return status.textContent='이 브라우저는 음성 낭독을 지원하지 않아요.';
  let url=''; try{url=blogURL($('blogUrl').value);}catch{}
  const it={id:Date.now(),title:blogTitle||script.split('\n')[0].slice(0,80),url,script,engine:'device',done:false,blogSource:true};
  try {
  const items=await store('readonly',s=>s.getAll());
- const old=items.find(x=>x.blogSource && x.url===url && x.script===script);
+ const old=items.find(x=>x.blogSource && x.url===url && x.script===script && x.engine==='device');
  if(old) it.id=old.id;
  await put(it); if(sp) stopSpeak(); currentWav=null; showPlayer(it.title,script); speakDevice(script,it.title,String(it.id)); await renderLib();
  status.textContent='보관함에 저장했어요. 화면을 켜 둔 상태에서 들으세요.';
@@ -724,7 +736,8 @@ $('blogPlay').onclick=async()=>{
 };
 $('blogAI').onclick=async()=>{
  if(abort) return;
- const script=$('blogText').value.trim(), status=$('blogStatus');
+ const script=cleanBlogText($('blogText').value), status=$('blogStatus');
+ $('blogText').value=script;
  if(!script) return status.textContent='본문을 입력해 주세요.';
  if(!ls.get('key','')) { $('setup').hidden=false; return status.textContent='먼저 Gemini API 키를 입력해 주세요.'; }
  let url=''; try{url=blogURL($('blogUrl').value);}catch{}
