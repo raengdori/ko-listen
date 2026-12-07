@@ -692,14 +692,14 @@ function cleanBlogText(text) {
  return text.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'')
 
  .replace(/\[?!\[[^\]\n]*\]\s*\(\s*(?:[^()\n]|\([^()\n]*\))*\)\s*\]?(?:\s*\((?:[^()\n]|\([^()\n]*\))*\))?/gi,'')
- .replace(/^\s*\[?!?\[\s*(?:Image|사진|이미지)\s*\d*[^\n]*$/gim,'')
+ .replace(/^\s*\[?!?\[\s*(?:Image|사진|이미지)\s*\d*\s*[\]()!]*\s*$/gim,'')
  .replace(/^\s*[\[(!\s]*(?:©|ⓒ|출처\s*[:：]|사진\s*[:：]|이미지\s*[:：]|Photo\s+by\b|Image\s+by\b)[^\n]*$/gim,'')
- .replace(/^\s*[\[(!]*[^\n]*(?:출처\s*(?:Unsplash|Pixabay|Pexels|Getty Images)|(?:Unsplash|Pixabay|Pexels)\s*[\])]*\s*$)[^\n]*$/gim,'')
+ .replace(/^\s*[\[(!]*(?:출처\s*(?:Unsplash|Pixabay|Pexels|Getty Images))[^\n]*$/gim,'')
+ .replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,'$1')
  .replace(/https?\s*[:：]\s*\/\s*\/\s*[^\s<>"\u3000]+/gi,'')
  .replace(/(?:m\.)?blog\s*\.\s*naver\s*\.\s*com\s*\/\s*[\w.-]+\s*\/\s*\d+\s*#?/gi,'')
 
  .replace(/!\[[^\]\n]*\]\([^\n]*?\)/g,'')
- .replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,'$1')
  .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gm,'')
  .replace(/<?(?:https?:\/\/|www\.)[^\s<>"\u3000]+>?/gi,'')
  .replace(/(?:blog|m\.blog|naver|youtu|youtube|instagram)\.(?:naver\.com|com|be)(?:\/[^\s<>"\u3000]*)?/gi,'')
